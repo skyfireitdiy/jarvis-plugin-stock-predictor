@@ -224,6 +224,35 @@ export default {
     threeLocks() {
       return (this.snap && this.snap.three_locks) || null;
     },
+    lockItems() {
+      const tl = this.threeLocks;
+      if (!tl) return [];
+      const style = {
+        locked: { text: "开 🔒", color: "#22c55e", bg: "rgba(34,197,94,0.12)" },
+        unlocked: { text: "关 🔓", color: "#94a3b8", bg: "rgba(148,163,184,0.10)" },
+        unknown: { text: "未知", color: "#6b7280", bg: "rgba(107,114,128,0.10)" },
+      };
+      const defs = [
+        { key: "trend", name: "趋势", val: tl.trend_lock },
+        { key: "fund", name: "资金", val: tl.fund_lock },
+        { key: "activity", name: "活跃度", val: tl.activity_lock },
+        { key: "chip", name: "筹码", val: tl.chip_lock },
+      ];
+      return defs.map((d) => {
+        const s = style[d.val] || style.unknown;
+        return { key: d.key, name: d.name, text: s.text, color: s.color, bg: s.bg };
+      });
+    },
+    lockResonanceText() {
+      const tl = this.threeLocks;
+      if (!tl) return "--";
+      return {
+        all_locked: "全亮",
+        all_unlocked: "全灭",
+        partial: "部分共振",
+        insufficient: "数据不足",
+      }[tl.resonance] || tl.resonance || "--";
+    },
     disclaimer() {
       return (this.snap && this.snap.disclaimer) || FALLBACK_DISCLAIMER;
     },
@@ -1085,6 +1114,32 @@ export default {
         </template>
       </div>
 
+      <!-- 三把锁（趋势/资金/活跃度/筹码 多维共振，参考信号） -->
+      <div v-if="threeLocks"
+        style="background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:12px;color:#aaa;font-weight:600;">三把锁（多维共振参考信号）</span>
+          <span style="flex:1;"></span>
+          <span style="font-size:10px;color:#666;">开 {{ fmt(threeLocks.locked_count) }}/4</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <span v-for="lk in lockItems" :key="lk.key"
+            :style="{ padding: '2px 8px', borderRadius: '10px', fontSize: '11px', border: '1px solid ' + lk.color, color: lk.color, background: lk.bg }">
+            {{ lk.name }} {{ lk.text }}
+          </span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:#aaa;">
+          <span>共振：{{ lockResonanceText }}</span>
+          <span v-if="threeLocks.fund_strength != null">资金力度：{{ fmt(threeLocks.fund_strength) }}%</span>
+          <span>数据充分度：{{ threeLocks.quality || '--' }}</span>
+        </div>
+        <div v-if="threeLocks.overheat === true" style="font-size:11px;color:#f59e0b;">
+          ⚠️ 趋势过热（RSI/乖离偏高），追高风险偏大
+        </div>
+        <div style="font-size:10px;color:#666;line-height:1.5;">
+          规则化复刻的共振强弱参考信号，非买卖指令；缺失维度显示「未知」。
+        </div>
+      </div>
       <!-- 市场情绪（涨停池） -->
       <div v-if="zt"
         style="background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">
