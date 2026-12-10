@@ -103,6 +103,19 @@ def _dim_tech(code, snap):
                 f"{_f(r.get('low')):>7} {_f(r.get('close')):>7} {_f(r.get('chg_pct'), 2):>7} "
                 f"{_f(r.get('vol_ratio')):>6} {_f(r.get('turnover'), 2):>6}"
             )
+    tl = snap.get("three_locks")
+    if tl:
+        lock_txt = {"locked": "开", "unlocked": "关", "unknown": "未知"}
+        res_txt = {
+            "all_locked": "三锁全亮", "all_unlocked": "三锁全灭",
+            "partial": "部分共振", "insufficient": "数据不足",
+        }
+        lines.append(
+            f"  三把锁：趋势 {lock_txt.get(tl.get('trend_lock'), tl.get('trend_lock'))} / "
+            f"资金 {lock_txt.get(tl.get('fund_lock'), tl.get('fund_lock'))} / "
+            f"活跃度 {lock_txt.get(tl.get('activity_lock'), tl.get('activity_lock'))}  "
+            f"→ {res_txt.get(tl.get('resonance'), tl.get('resonance'))}（开 {tl.get('locked_count', 0)}/3）"
+        )
     return lines
 
 

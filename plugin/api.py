@@ -1316,6 +1316,154 @@ def compute_advice_signals(symbol, kline_df, indicators, cyq_df=None):
 
 
 # ---------------------------------------------------------------------------
+# 三把锁（three_locks）—— 趋势锁 / 资金锁 / 活跃度锁 三维共振信号
+# ---------------------------------------------------------------------------
+# 说明：指南针软件的「三把锁」是付费私有指标，官方未公开源码；公开资料
+# （叩富网/360问答/理想论坛）一致描述其为"趋势 + 资金 + 活跃度"三维共振：
+# 三把锁全亮视为参考买点、全灭视为参考卖点。本函数按**公开可复现的逻辑**
+# 用现有客观指标做规则化复刻，**不是官方算法**，只输出每把锁的开/关状态与
+# 共振计数，供 Agent 参考，不输出买卖指令。
+#
+# 三把锁口径（均可从现有 kline/indicators/fund_flow 得到，纯内存计算）：
+#   趋势锁（trend）：收盘站上 MA20，且 MA5>MA20>MA60（多头排列）
+#                    → locked；收盘跌破 MA20 且 MA5<MA20<MA60（空头）→ unlocked
+#   资金锁（fund） ：近 3 日主力净流入合计 > 0 且最近一日净流入 > 0 → locked
+#                    ；近 3 日合计 < 0 且最近一日 < 0 → unlocked
+#   活跃度锁（act） ：量比 > 1.2 且换手率 > 3%（放量活跃）→ locked
+#                    ；量比 < 0.8 或换手率 < 1%（缩量冷清）→ unlocked
+# 每把锁状态：locked（开）/ unlocked（关）/ unknown（数据缺失，不臆断）。
+# 共振：三把全 locked → "all_locked"；三把全 unlocked → "all_unlocked"；
+#       其余 → "partial"；任一 unknown 且无明确反向 → 仍按已知锁计数并标注。
+_THREE_LOCK_FUND_DAYS = 3
+
+
+def _lock_state(cond_lock, cond_unlock):
+    """把 (开锁条件, 关锁条件) 映射为 locked/unlocked/unknown。"""
+    if cond_lock:
+        return "locked"
+    if cond_unlock:
+        return "unlocked"
+    return "unknown"
+
+
+def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
+    """计算「三把锁」三维共振状态（纯内存，可单测）。
+
+    参数：
+      symbol:        股票代码（str）
+      kline_df:      已含指标列（ma5/ma20/ma60/vol_ratio/turnover）的日K DataFrame
+      indicators:    最新一日指标 dict（可空，缺失时从 kline_df 末行兜底）
+      fund_flow_df:  个股主力资金流 DataFrame（akshare 原列名，可空）
+
+    返回 dict（字段缺失时为 null）：
+      trend_lock / fund_lock / activity_lock : "locked"/"unlocked"/"unknown"
+      locked_count : 0~3（已知为 locked 的锁数）
+      resonance    : "all_locked"/"all_unlocked"/"partial"/"insufficient"
+      details      : 每把锁的关键数值依据（便于 Agent 解释）
+      quality      : "ok"/"partial"/"insufficient"
+
+    错误语义：不抛异常；日K不足时返回 resonance=insufficient。
+    """
+    empty = {
+        "trend_lock": "unknown",
+        "fund_lock": "unknown",
+        "activity_lock": "unknown",
+        "locked_count": 0,
+        "resonance": "insufficient",
+        "details": {},
+        "quality": "insufficient",
+    }
+    if kline_df is None or not isinstance(kline_df, pd.DataFrame) or kline_df.empty:
+        return empty
+
+    last = kline_df.iloc[-1]
+    ind = indicators or {}
+
+    def _pick(key):
+        v = _safe_float(ind.get(key))
+        return v if v is not None else _safe_float(last.get(key))
+
+    close = _pick("close")
+    ma5, ma20, ma60 = _pick("ma5"), _pick("ma20"), _pick("ma60")
+    vol_ratio, turnover = _pick("vol_ratio"), _pick("turnover")
+
+    details = {}
+
+    # --- 趋势锁：站上 MA20 且多头排列 / 跌破 MA20 且空头排列 ---
+    if None in (close, ma5, ma20, ma60):
+        trend_lock = "unknown"
+    else:
+        trend_lock = _lock_state(
+            close > ma20 and ma5 > ma20 > ma60,
+            close < ma20 and ma5 < ma20 < ma60,
+        )
+    details["trend"] = {
+        "close": _safe_float(close, 2), "ma5": _safe_float(ma5, 2),
+        "ma20": _safe_float(ma20, 2), "ma60": _safe_float(ma60, 2),
+    }
+
+    # --- 资金锁：近 N 日主力净流入合计与最近一日方向同为正/同为负 ---
+    main_vals = []
+    if fund_flow_df is not None and isinstance(fund_flow_df, pd.DataFrame) \
+            and not fund_flow_df.empty and "主力净流入-净额" in fund_flow_df.columns:
+        series = pd.to_numeric(fund_flow_df["主力净流入-净额"], errors="coerce").dropna()
+        main_vals = [float(v) for v in series.tail(_THREE_LOCK_FUND_DAYS)]
+    if not main_vals:
+        fund_lock = "unknown"
+        details["fund"] = {"days": 0, "sum": None, "last": None}
+    else:
+        s = sum(main_vals)
+        last_v = main_vals[-1]
+        fund_lock = _lock_state(s > 0 and last_v > 0, s < 0 and last_v < 0)
+        details["fund"] = {
+            "days": len(main_vals),
+            "sum": _safe_float(s, 0),
+            "last": _safe_float(last_v, 0),
+        }
+
+    # --- 活跃度锁：放量且换手活跃 / 缩量或换手极低 ---
+    if vol_ratio is None or turnover is None:
+        activity_lock = "unknown"
+    else:
+        activity_lock = _lock_state(
+            vol_ratio > 1.2 and turnover > 3,
+            vol_ratio < 0.8 or turnover < 1,
+        )
+    details["activity"] = {
+        "vol_ratio": _safe_float(vol_ratio, 2),
+        "turnover": _safe_float(turnover, 2),
+    }
+
+    states = [trend_lock, fund_lock, activity_lock]
+    locked_count = sum(1 for s in states if s == "locked")
+    if all(s == "locked" for s in states):
+        resonance = "all_locked"
+    elif all(s == "unlocked" for s in states):
+        resonance = "all_unlocked"
+    elif any(s == "unknown" for s in states):
+        resonance = "partial"
+    else:
+        resonance = "partial"
+
+    if all(s == "unknown" for s in states):
+        quality = "insufficient"
+    elif any(s == "unknown" for s in states):
+        quality = "partial"
+    else:
+        quality = "ok"
+
+    return {
+        "trend_lock": trend_lock,
+        "fund_lock": fund_lock,
+        "activity_lock": activity_lock,
+        "locked_count": locked_count,
+        "resonance": resonance,
+        "details": details,
+        "quality": quality,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 数据汇总层：get_snapshot —— 一次取齐 Agent 分析所需的全部原始数据
 # ---------------------------------------------------------------------------
 def _df_to_records(df, limit=None, date_col=None):
@@ -1430,6 +1578,7 @@ def get_snapshot(symbol, days=120, sections=None):
     # 1) 日K + 技术指标（含 CY* 成本/筹码指标）
     df = None
     cyq_df = None
+    ind_df = None
     if "kline" in secs:
         try:
             df = get_kline(code, days=days)
@@ -1510,6 +1659,7 @@ def get_snapshot(symbol, days=120, sections=None):
         snap["intraday"] = None
 
     # 3) 个股资金流（近10日主力/超大单/大单/中单/小单净流入）
+    ff = None
     if "fund_flow" in secs:
         time.sleep(0.4)  # 数据源间隔，降低东财限流概率
         try:
@@ -1521,6 +1671,19 @@ def get_snapshot(symbol, days=120, sections=None):
             quality["fund_flow"] = "error"
     else:
         snap["fund_flow"] = None
+
+    # 3b) 三把锁（趋势/资金/活跃度 三维共振，纯内存计算；资金流缺失时资金锁置 unknown）
+    if "kline" in secs and ind_df is not None:
+        try:
+            tl = compute_three_locks(code, ind_df, latest, ff)
+            snap["three_locks"] = _clean(tl)
+            quality["three_locks"] = tl.get("quality", "insufficient")
+        except Exception:
+            snap["three_locks"] = None
+            quality["three_locks"] = "error"
+    else:
+        snap["three_locks"] = None
+        quality["three_locks"] = "insufficient"
 
     # 4) 大盘指数（上证近60日，供 Agent 判断大盘环境）
     if "index" in secs:

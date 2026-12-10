@@ -326,6 +326,32 @@ def _fmt_advice(adv):
     return lines
 
 
+_LOCK_TXT = {"locked": "🔒 开", "unlocked": "🔓 关", "unknown": "— 未知"}
+_RESONANCE_TXT = {
+    "all_locked": "三锁全亮（趋势+资金+活跃度共振）",
+    "all_unlocked": "三锁全灭",
+    "partial": "部分共振",
+    "insufficient": "数据不足",
+}
+
+
+def _fmt_three_locks(tl):
+    """格式化「三把锁」三维共振块（参考信号，非买卖指令）。"""
+    lines = ["", "【三把锁】（趋势/资金/活跃度三维共振，参考信号，非买卖指令）"]
+    if not tl:
+        lines.append("  三把锁数据不足。")
+        return lines
+    lines.append("  | 锁 | 状态 |")
+    lines.append("  |---|---|")
+    lines.append(f"  | 趋势锁（站上MA20+多头排列） | {_LOCK_TXT.get(tl.get('trend_lock'), tl.get('trend_lock'))} |")
+    lines.append(f"  | 资金锁（近3日主力净流入同向） | {_LOCK_TXT.get(tl.get('fund_lock'), tl.get('fund_lock'))} |")
+    lines.append(f"  | 活跃度锁（放量+高换手） | {_LOCK_TXT.get(tl.get('activity_lock'), tl.get('activity_lock'))} |")
+    lines.append(f"  | 共振 | {_RESONANCE_TXT.get(tl.get('resonance'), tl.get('resonance'))}（开 {tl.get('locked_count', 0)}/3） |")
+    lines.append(f"  | 数据充分度 | {tl.get('quality')} |")
+    lines.append("  > ⚠️ 三把锁为公开逻辑复刻，非官方算法；仅供参考，不构成买卖指令。")
+    return lines
+
+
 class StockPredictTool:
     name = "stock_predict"
     description = (
@@ -389,6 +415,7 @@ class StockPredictTool:
             lines += _fmt_news(snap.get("news"))
             lines += _fmt_macro(snap.get("margin"), snap.get("north_flow"), snap.get("unlock"))
             lines += _fmt_advice(snap.get("advice_signals"))
+            lines += _fmt_three_locks(snap.get("three_locks"))
             lines += _fmt_quality(snap.get("data_quality") or {})
 
             lines.append("")

@@ -73,6 +73,24 @@ jarvis --install-plugin <repo 或本地路径>
 > 筹码分布本身无官方公开查询接口，行情软件筹码图=日K+换手率本地推演；本插件直接使用东财
 > `stock_cyq_em` 返回的获利比例/成本区间/集中度。
 
+## 三把锁（three_locks）
+
+参考指南针软件「三把锁」三维共振思路，用公开可复现的客观指标做**规则化复刻**（非官方算法），
+随 `stock_predict` / `stock_analyze(tech)` / 侧边栏返回 `three_locks` 块：
+
+| 锁 | 开（locked） | 关（unlocked） | 数据缺失 |
+|---|---|---|---|
+| 趋势锁 | 收盘站上 MA20 且 MA5>MA20>MA60（多头排列） | 收盘跌破 MA20 且 MA5<MA20<MA60（空头排列） | unknown |
+| 资金锁 | 近 3 日主力净流入合计>0 且最近一日>0 | 近 3 日合计<0 且最近一日<0 | unknown（未取资金流时） |
+| 活跃度锁 | 量比>1.2 且换手率>3%（放量活跃） | 量比<0.8 或换手率<1%（缩量冷清） | unknown |
+
+- `resonance`：`all_locked`（三锁全亮）/ `all_unlocked`（三锁全灭）/ `partial`（部分共振）/ `insufficient`（数据不足）
+- `locked_count`：已知为开锁的锁数（0~3）；`quality`：ok / partial / insufficient
+- 资金流数据仅在 `sections` 含 `fund_flow` 时可用；缺失时资金锁置 unknown，不臆断。
+
+> ⚠️ 指南针「三把锁」为付费私有指标，官方未公开源码；本块按公开资料（叩富网/360问答等）的
+> "趋势+资金+活跃度"共振逻辑复刻，存在**滞后性、震荡市假信号**等局限，仅供参考，**不构成买卖指令**。
+
 ## 侧边栏数据面板
 
 `frontend/sidebar_view.js` 提供可视化面板：

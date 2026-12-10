@@ -221,6 +221,9 @@ export default {
     advice() {
       return (this.snap && this.snap.advice_signals) || null;
     },
+    threeLocks() {
+      return (this.snap && this.snap.three_locks) || null;
+    },
     disclaimer() {
       return (this.snap && this.snap.disclaimer) || FALLBACK_DISCLAIMER;
     },
@@ -537,6 +540,22 @@ export default {
             "，时间窗口 " + (adv.timeframe || []).join("/") +
             "，依据 " + ((adv.rules_hit || []).join("、") || "无") +
             "，数据充分度 " + (adv.signal_quality || "--"),
+        );
+      }
+      const tl = this.threeLocks;
+      if (tl) {
+        const lockTxt = { locked: "开", unlocked: "关", unknown: "未知" };
+        const resTxt = {
+          all_locked: "三锁全亮", all_unlocked: "三锁全灭",
+          partial: "部分共振", insufficient: "数据不足",
+        };
+        lines.push(
+          "三把锁（趋势/资金/活跃度三维共振，参考信号，非买卖指令）：" +
+            "趋势 " + (lockTxt[tl.trend_lock] || tl.trend_lock) +
+            " / 资金 " + (lockTxt[tl.fund_lock] || tl.fund_lock) +
+            " / 活跃度 " + (lockTxt[tl.activity_lock] || tl.activity_lock) +
+            " → " + (resTxt[tl.resonance] || tl.resonance) +
+            "（开 " + this.fmt(tl.locked_count) + "/3，数据充分度 " + (tl.quality || "--") + "）",
         );
       }
       lines.push("");
