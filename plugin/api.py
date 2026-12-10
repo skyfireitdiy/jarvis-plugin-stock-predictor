@@ -1325,16 +1325,25 @@ def compute_advice_signals(symbol, kline_df, indicators, cyq_df=None):
 # 共振计数，供 Agent 参考，不输出买卖指令。
 #
 # 三把锁口径（均可从现有 kline/indicators/fund_flow 得到，纯内存计算）：
-#   趋势锁（trend）：收盘站上 MA20，且 MA5>MA20>MA60（多头排列）
-#                    → locked；收盘跌破 MA20 且 MA5<MA20<MA60（空头）→ unlocked
-#   资金锁（fund） ：近 3 日主力净流入合计 > 0 且最近一日净流入 > 0 → locked
-#                    ；近 3 日合计 < 0 且最近一日 < 0 → unlocked
-#   活跃度锁（act） ：量比 > 1.2 且换手率 > 3%（放量活跃）→ locked
-#                    ；量比 < 0.8 或换手率 < 1%（缩量冷清）→ unlocked
+#   趋势锁（trend）  ：收盘站上 MA20，且 MA5>MA20>MA60（多头排列）→ locked；
+#                      收盘跌破 MA20 且 MA5<MA20<MA60（空头）→ unlocked。
+#   资金锁（fund）   ：近 N 日主力净流入合计与最近一日同为正 → locked、同为负 → unlocked；
+#                      力度 = 近 N 日净流入合计 / 近 N 日成交额合计（占成交额比例）。
+#   活跃度锁（act）  ：量比 > 1.2 且 换手相对 5 日均换手放大（turnover/turnover_ma5 > 1.2）→ locked；
+#                      量比 < 0.8 或 换手相对萎缩（turnover/turnover_ma5 < 0.8）→ unlocked。
+#                      （相对换手口径，避免绝对换手阈值对大盘股系统性失灵）
+#   筹码锁（chip）   ：获利盘比例 > 0.5 且 CYQK(获利盘变化) ≥ 0 → locked（获利盘占优且不流失）；
+#                      获利盘比例 < 0.3 且 CYQK ≤ 0 → unlocked。
+#   过热否决（overheat）：趋势锁开，但 RSI14 > 80 或 乖离率 (close-MA20)/MA20 > 阈值 → 标记过热，
+#                      提示共振买点风险偏高（不改变锁状态，仅加标记）。
 # 每把锁状态：locked（开）/ unlocked（关）/ unknown（数据缺失，不臆断）。
-# 共振：三把全 locked → "all_locked"；三把全 unlocked → "all_unlocked"；
-#       其余 → "partial"；任一 unknown 且无明确反向 → 仍按已知锁计数并标注。
+# 共振：四把全 locked → "all_locked"；四把全 unlocked → "all_unlocked"；其余 → "partial"。
+#       任一 unknown 且无明确反向 → 仍按已知锁计数并标注。
 _THREE_LOCK_FUND_DAYS = 3
+_THREE_LOCK_OVERHEAT_RSI = 80.0     # RSI 过热阈值
+_THREE_LOCK_OVERHEAT_BIAS = 15.0    # 乖离率（%）过热阈值
+_THREE_LOCK_ACT_EXPAND = 1.2        # 相对换手放大倍数
+_THREE_LOCK_ACT_SHRINK = 0.8        # 相对换手萎缩倍数
 
 
 def _lock_state(cond_lock, cond_unlock):
@@ -1347,18 +1356,21 @@ def _lock_state(cond_lock, cond_unlock):
 
 
 def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
-    """计算「三把锁」三维共振状态（纯内存，可单测）。
+    """计算「三把锁」多维共振状态（纯内存，可单测）。
 
     参数：
       symbol:        股票代码（str）
-      kline_df:      已含指标列（ma5/ma20/ma60/vol_ratio/turnover）的日K DataFrame
+      kline_df:      已含指标列（ma5/ma20/ma60/vol_ratio/turnover/turnover_ma5/
+                     rsi14/cyqk/profit_ratio/amount）的日K DataFrame
       indicators:    最新一日指标 dict（可空，缺失时从 kline_df 末行兜底）
       fund_flow_df:  个股主力资金流 DataFrame（akshare 原列名，可空）
 
     返回 dict（字段缺失时为 null）：
-      trend_lock / fund_lock / activity_lock : "locked"/"unlocked"/"unknown"
-      locked_count : 0~3（已知为 locked 的锁数）
+      trend_lock / fund_lock / activity_lock / chip_lock : "locked"/"unlocked"/"unknown"
+      locked_count : 0~4（已知为 locked 的锁数）
       resonance    : "all_locked"/"all_unlocked"/"partial"/"insufficient"
+      overheat     : True/False/None（趋势锁开但 RSI/乖离过热时 True，数据不足 None）
+      fund_strength: 近 N 日主力净流入占成交额比例（%，可空）
       details      : 每把锁的关键数值依据（便于 Agent 解释）
       quality      : "ok"/"partial"/"insufficient"
 
@@ -1368,8 +1380,11 @@ def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
         "trend_lock": "unknown",
         "fund_lock": "unknown",
         "activity_lock": "unknown",
+        "chip_lock": "unknown",
         "locked_count": 0,
         "resonance": "insufficient",
+        "overheat": None,
+        "fund_strength": None,
         "details": {},
         "quality": "insufficient",
     }
@@ -1386,6 +1401,10 @@ def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
     close = _pick("close")
     ma5, ma20, ma60 = _pick("ma5"), _pick("ma20"), _pick("ma60")
     vol_ratio, turnover = _pick("vol_ratio"), _pick("turnover")
+    turnover_ma5 = _pick("turnover_ma5")
+    rsi = _pick("rsi14")
+    cyqk = _pick("cyqk")
+    profit_ratio = _pick("profit_ratio")
 
     details = {}
 
@@ -1402,46 +1421,88 @@ def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
         "ma20": _safe_float(ma20, 2), "ma60": _safe_float(ma60, 2),
     }
 
-    # --- 资金锁：近 N 日主力净流入合计与最近一日方向同为正/同为负 ---
+    # --- 过热否决：趋势锁开但 RSI 或乖离率过热 → overheat=True（不改变锁状态） ---
+    bias = None
+    if close is not None and ma20 not in (None, 0):
+        bias = (close - ma20) / ma20 * 100
+    if trend_lock != "locked":
+        overheat = False
+    elif rsi is None and bias is None:
+        overheat = None
+    else:
+        hot = (rsi is not None and rsi > _THREE_LOCK_OVERHEAT_RSI) or \
+              (bias is not None and bias > _THREE_LOCK_OVERHEAT_BIAS)
+        overheat = bool(hot)
+    details["overheat"] = {
+        "rsi14": _safe_float(rsi, 2),
+        "bias_pct": _safe_float(bias, 2),
+    }
+
+    # --- 资金锁：近 N 日主力净流入合计与最近一日方向同向；力度=净流入/成交额 ---
     main_vals = []
     if fund_flow_df is not None and isinstance(fund_flow_df, pd.DataFrame) \
             and not fund_flow_df.empty and "主力净流入-净额" in fund_flow_df.columns:
         series = pd.to_numeric(fund_flow_df["主力净流入-净额"], errors="coerce").dropna()
         main_vals = [float(v) for v in series.tail(_THREE_LOCK_FUND_DAYS)]
+    # 近 N 日成交额合计（用于力度占比），从 kline_df 取
+    amt_sum = None
+    if "amount" in kline_df.columns:
+        amt_series = pd.to_numeric(kline_df["amount"], errors="coerce").dropna()
+        if not amt_series.empty:
+            amt_sum = float(amt_series.tail(_THREE_LOCK_FUND_DAYS).sum())
+    fund_strength = None
     if not main_vals:
         fund_lock = "unknown"
-        details["fund"] = {"days": 0, "sum": None, "last": None}
+        details["fund"] = {"days": 0, "sum": None, "last": None, "strength_pct": None}
     else:
         s = sum(main_vals)
         last_v = main_vals[-1]
         fund_lock = _lock_state(s > 0 and last_v > 0, s < 0 and last_v < 0)
+        if amt_sum not in (None, 0):
+            fund_strength = round(s / amt_sum * 100, 2)
         details["fund"] = {
             "days": len(main_vals),
             "sum": _safe_float(s, 0),
             "last": _safe_float(last_v, 0),
+            "strength_pct": fund_strength,
         }
 
-    # --- 活跃度锁：放量且换手活跃 / 缩量或换手极低 ---
-    if vol_ratio is None or turnover is None:
+    # --- 活跃度锁：量比放量 + 换手相对 5 日均换手放大（相对口径，适配不同市值） ---
+    turnover_rel = None
+    if turnover is not None and turnover_ma5 not in (None, 0):
+        turnover_rel = turnover / turnover_ma5
+    if vol_ratio is None:
         activity_lock = "unknown"
     else:
-        activity_lock = _lock_state(
-            vol_ratio > 1.2 and turnover > 3,
-            vol_ratio < 0.8 or turnover < 1,
-        )
+        cond_lock = vol_ratio > _THREE_LOCK_ACT_EXPAND and \
+            (turnover_rel is None or turnover_rel > _THREE_LOCK_ACT_EXPAND)
+        cond_unlock = vol_ratio < _THREE_LOCK_ACT_SHRINK or \
+            (turnover_rel is not None and turnover_rel < _THREE_LOCK_ACT_SHRINK)
+        activity_lock = _lock_state(cond_lock, cond_unlock)
     details["activity"] = {
         "vol_ratio": _safe_float(vol_ratio, 2),
         "turnover": _safe_float(turnover, 2),
+        "turnover_rel": _safe_float(turnover_rel, 2),
     }
 
-    states = [trend_lock, fund_lock, activity_lock]
+    # --- 筹码锁：获利盘占优且不流失 → locked；获利盘低且流失 → unlocked ---
+    if profit_ratio is None:
+        chip_lock = "unknown"
+    else:
+        cond_lock = profit_ratio > 0.5 and (cyqk is None or cyqk >= 0)
+        cond_unlock = profit_ratio < 0.3 and (cyqk is None or cyqk <= 0)
+        chip_lock = _lock_state(cond_lock, cond_unlock)
+    details["chip"] = {
+        "profit_ratio": _safe_float(profit_ratio, 3),
+        "cyqk": _safe_float(cyqk, 3),
+    }
+
+    states = [trend_lock, fund_lock, activity_lock, chip_lock]
     locked_count = sum(1 for s in states if s == "locked")
     if all(s == "locked" for s in states):
         resonance = "all_locked"
     elif all(s == "unlocked" for s in states):
         resonance = "all_unlocked"
-    elif any(s == "unknown" for s in states):
-        resonance = "partial"
     else:
         resonance = "partial"
 
@@ -1456,8 +1517,11 @@ def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
         "trend_lock": trend_lock,
         "fund_lock": fund_lock,
         "activity_lock": activity_lock,
+        "chip_lock": chip_lock,
         "locked_count": locked_count,
         "resonance": resonance,
+        "overheat": overheat,
+        "fund_strength": fund_strength,
         "details": details,
         "quality": quality,
     }

@@ -32,11 +32,12 @@ description: 当用户提及A股个股分析、股票走势、明天怎么样、
 - 信号 `data_quality` 为 `partial`/`insufficient` 时，说明部分指标缺失，参考价值打折；
 - 该块**不是买卖指令**，你的输出仍须保留免责声明、不得承诺收益。
 
-**three_locks 用法**：`stock_predict` / `stock_analyze(tech)` 输出的「三把锁」块是插件按公开逻辑复刻的**趋势/资金/活跃度三维共振**参考信号（非指南针官方算法）：
-- `trend_lock`/`fund_lock`/`activity_lock` 各为 `locked`（开）/`unlocked`（关）/`unknown`（数据缺失）；
-- `resonance` 为 `all_locked`（三锁全亮）/`all_unlocked`（三锁全灭）/`partial`/`insufficient`，`locked_count` 为开锁数；
+**three_locks 用法**：`stock_predict` / `stock_analyze(tech)` 输出的「三把锁」块是插件按公开逻辑复刻的**趋势/资金/活跃度/筹码多维共振**参考信号（非指南针官方算法）：
+- `trend_lock`/`fund_lock`/`activity_lock`/`chip_lock` 各为 `locked`（开）/`unlocked`（关）/`unknown`（数据缺失）；
+- `resonance` 为 `all_locked`（全亮）/`all_unlocked`（全灭）/`partial`/`insufficient`，`locked_count` 为开锁数（0~4）；
+- `overheat=true` 表示趋势锁开但 RSI/乖离过热，买点风险偏高；`fund_strength` 为近3日主力净流入占成交额比例（资金力度）；
 - 可作为共振强弱的**辅助参考**，但存在滞后与震荡假信号，**不得**据此直接给出买卖结论，须结合多维信息判断；
-- 资金锁在未取资金流时为 `unknown`，分析时应说明该维度缺失。
+- 资金锁/筹码锁在对应数据缺失时为 `unknown`，分析时应说明该维度缺失。
 
 ## 分析框架（你自己做，不要复述数据）
 

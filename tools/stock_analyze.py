@@ -107,15 +107,19 @@ def _dim_tech(code, snap):
     if tl:
         lock_txt = {"locked": "开", "unlocked": "关", "unknown": "未知"}
         res_txt = {
-            "all_locked": "三锁全亮", "all_unlocked": "三锁全灭",
+            "all_locked": "全亮", "all_unlocked": "全灭",
             "partial": "部分共振", "insufficient": "数据不足",
         }
-        lines.append(
+        line = (
             f"  三把锁：趋势 {lock_txt.get(tl.get('trend_lock'), tl.get('trend_lock'))} / "
             f"资金 {lock_txt.get(tl.get('fund_lock'), tl.get('fund_lock'))} / "
-            f"活跃度 {lock_txt.get(tl.get('activity_lock'), tl.get('activity_lock'))}  "
-            f"→ {res_txt.get(tl.get('resonance'), tl.get('resonance'))}（开 {tl.get('locked_count', 0)}/3）"
+            f"活跃度 {lock_txt.get(tl.get('activity_lock'), tl.get('activity_lock'))} / "
+            f"筹码 {lock_txt.get(tl.get('chip_lock'), tl.get('chip_lock'))}  "
+            f"→ {res_txt.get(tl.get('resonance'), tl.get('resonance'))}（开 {tl.get('locked_count', 0)}/4）"
         )
+        if tl.get("overheat") is True:
+            line += "  ⚠️过热"
+        lines.append(line)
     return lines
 
 

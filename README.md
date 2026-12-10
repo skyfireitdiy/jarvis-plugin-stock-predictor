@@ -75,21 +75,26 @@ jarvis --install-plugin <repo 或本地路径>
 
 ## 三把锁（three_locks）
 
-参考指南针软件「三把锁」三维共振思路，用公开可复现的客观指标做**规则化复刻**（非官方算法），
-随 `stock_predict` / `stock_analyze(tech)` / 侧边栏返回 `three_locks` 块：
+参考指南针软件「三把锁」多维共振思路，用公开可复现的客观指标做**规则化复刻**（非官方算法），
+随 `stock_predict` / `stock_analyze(tech)` / 侧边栏返回 `three_locks` 块（趋势/资金/活跃度/筹码四锁）：
 
 | 锁 | 开（locked） | 关（unlocked） | 数据缺失 |
 |---|---|---|---|
 | 趋势锁 | 收盘站上 MA20 且 MA5>MA20>MA60（多头排列） | 收盘跌破 MA20 且 MA5<MA20<MA60（空头排列） | unknown |
 | 资金锁 | 近 3 日主力净流入合计>0 且最近一日>0 | 近 3 日合计<0 且最近一日<0 | unknown（未取资金流时） |
-| 活跃度锁 | 量比>1.2 且换手率>3%（放量活跃） | 量比<0.8 或换手率<1%（缩量冷清） | unknown |
+| 活跃度锁 | 量比>1.2 且 换手相对 5 日均换手放大>1.2 倍 | 量比<0.8 或 换手相对萎缩<0.8 倍 | unknown |
+| 筹码锁 | 获利盘比例>0.5 且 CYQK≥0（获利盘占优不流失） | 获利盘比例<0.3 且 CYQK≤0 | unknown（无筹码数据时） |
 
-- `resonance`：`all_locked`（三锁全亮）/ `all_unlocked`（三锁全灭）/ `partial`（部分共振）/ `insufficient`（数据不足）
-- `locked_count`：已知为开锁的锁数（0~3）；`quality`：ok / partial / insufficient
+- `resonance`：`all_locked`（四锁全亮）/ `all_unlocked`（四锁全灭）/ `partial`（部分共振）/ `insufficient`（数据不足）
+- `locked_count`：已知为开锁的锁数（0~4）；`quality`：ok / partial / insufficient
+- `overheat`：趋势锁开但 RSI14>80 或 乖离率(close-MA20)/MA20>15% 时为 true（提示买点过热风险，不改变锁状态）
+- `fund_strength`：近 3 日主力净流入 / 近 3 日成交额占比（%），衡量资金锁力度而非仅方向
+- 活跃度锁采用**相对换手口径**（换手/5日均换手），避免绝对换手阈值对大盘股系统性失灵。
 - 资金流数据仅在 `sections` 含 `fund_flow` 时可用；缺失时资金锁置 unknown，不臆断。
 
 > ⚠️ 指南针「三把锁」为付费私有指标，官方未公开源码；本块按公开资料（叩富网/360问答等）的
-> "趋势+资金+活跃度"共振逻辑复刻，存在**滞后性、震荡市假信号**等局限，仅供参考，**不构成买卖指令**。
+> "趋势+资金+活跃度"共振逻辑复刻并补充筹码维度与过热否决，存在**滞后性、震荡市假信号**等局限，
+> 仅供参考，**不构成买卖指令**。
 
 ## 侧边栏数据面板
 

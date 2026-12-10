@@ -546,17 +546,24 @@ export default {
       if (tl) {
         const lockTxt = { locked: "开", unlocked: "关", unknown: "未知" };
         const resTxt = {
-          all_locked: "三锁全亮", all_unlocked: "三锁全灭",
+          all_locked: "全亮", all_unlocked: "全灭",
           partial: "部分共振", insufficient: "数据不足",
         };
-        lines.push(
-          "三把锁（趋势/资金/活跃度三维共振，参考信号，非买卖指令）：" +
+        let tlLine =
+          "三把锁（趋势/资金/活跃度/筹码多维共振，参考信号，非买卖指令）：" +
             "趋势 " + (lockTxt[tl.trend_lock] || tl.trend_lock) +
             " / 资金 " + (lockTxt[tl.fund_lock] || tl.fund_lock) +
             " / 活跃度 " + (lockTxt[tl.activity_lock] || tl.activity_lock) +
+            " / 筹码 " + (lockTxt[tl.chip_lock] || tl.chip_lock) +
             " → " + (resTxt[tl.resonance] || tl.resonance) +
-            "（开 " + this.fmt(tl.locked_count) + "/3，数据充分度 " + (tl.quality || "--") + "）",
-        );
+            "（开 " + this.fmt(tl.locked_count) + "/4，数据充分度 " + (tl.quality || "--") + "）";
+        if (tl.fund_strength != null) {
+          tlLine += "，资金力度 " + this.fmt(tl.fund_strength) + "%";
+        }
+        if (tl.overheat === true) {
+          tlLine += "，⚠️趋势过热（RSI/乖离偏高，买点风险偏高）";
+        }
+        lines.push(tlLine);
       }
       lines.push("");
       lines.push(
