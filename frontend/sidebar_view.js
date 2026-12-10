@@ -230,6 +230,7 @@ export default {
       const style = {
         locked: { text: "开 🔒", color: "#22c55e", bg: "rgba(34,197,94,0.12)" },
         unlocked: { text: "关 🔓", color: "#94a3b8", bg: "rgba(148,163,184,0.10)" },
+        neutral: { text: "中性", color: "#f59e0b", bg: "rgba(245,158,11,0.10)" },
         unknown: { text: "未知", color: "#6b7280", bg: "rgba(107,114,128,0.10)" },
       };
       const defs = [

@@ -105,7 +105,7 @@ def _dim_tech(code, snap):
             )
     tl = snap.get("three_locks")
     if tl:
-        lock_txt = {"locked": "开", "unlocked": "关", "unknown": "未知"}
+        lock_txt = {"locked": "开", "unlocked": "关", "neutral": "中性", "unknown": "未知"}
         res_txt = {
             "all_locked": "全亮", "all_unlocked": "全灭",
             "partial": "部分共振", "insufficient": "数据不足",

@@ -253,3 +253,43 @@ class TestChipLock:
         df = make_kline()
         r = api.compute_three_locks("600519", df, latest_indicators(df), None)
         assert r["chip_lock"] == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# 8. neutral（数据齐全但指标中性，区别于 unknown 数据缺失）
+# ---------------------------------------------------------------------------
+class TestNeutral:
+    def test_fund_direction_mixed_neutral(self):
+        """近3日合计为正但最近一日为负（方向不一致）→ 资金锁 neutral，不是 unknown。"""
+        df = make_kline()
+        ind = latest_indicators(df, profit_ratio=0.65, cyqk=0.01)
+        ff = make_fund_flow([1e7, 2e7, -1e6])
+        r = api.compute_three_locks("600519", df, ind, ff)
+        assert r["fund_lock"] == "neutral"
+        assert r["chip_lock"] == "locked"
+        assert r["quality"] == "ok"
+
+    def test_activity_middle_band_neutral(self):
+        """量比落在关阈值与开阈值之间 → 活跃度锁 neutral，不是 unknown。"""
+        df = make_kline(vol=1_000_000, turnover=5.0)
+        ind = latest_indicators(df, vol_ratio=1.0, turnover=5.0, turnover_ma5=5.0)
+        r = api.compute_three_locks("600519", df, ind, None)
+        assert r["activity_lock"] == "neutral"
+
+    def test_chip_middle_band_neutral(self):
+        """获利盘处于 0.3~0.5 之间 → 筹码锁 neutral，不是 unknown。"""
+        df = make_kline()
+        ind = latest_indicators(df, profit_ratio=0.4, cyqk=0.0)
+        r = api.compute_three_locks("600519", df, ind, None)
+        assert r["chip_lock"] == "neutral"
+
+    def test_neutral_does_not_degrade_quality(self):
+        """存在 neutral 但无 unknown 时，quality 应为 ok。"""
+        df = make_kline()
+        ind = latest_indicators(df, vol_ratio=1.0, turnover=5.0, turnover_ma5=5.0,
+                                profit_ratio=0.4, cyqk=0.0)
+        ff = make_fund_flow([1e7, 2e7, -1e6])
+        r = api.compute_three_locks("600519", df, ind, ff)
+        assert "unknown" not in (r["trend_lock"], r["fund_lock"],
+                                 r["activity_lock"], r["chip_lock"])
+        assert r["quality"] == "ok"

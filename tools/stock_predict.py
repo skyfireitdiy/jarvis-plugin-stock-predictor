@@ -326,7 +326,10 @@ def _fmt_advice(adv):
     return lines
 
 
-_LOCK_TXT = {"locked": "🔒 开", "unlocked": "🔓 关", "unknown": "— 未知"}
+_LOCK_TXT = {
+    "locked": "🔒 开", "unlocked": "🔓 关",
+    "neutral": "◐ 中性", "unknown": "— 未知",
+}
 _RESONANCE_TXT = {
     "all_locked": "三锁全亮（趋势+资金+活跃度共振）",
     "all_unlocked": "三锁全灭",

@@ -1347,12 +1347,16 @@ _THREE_LOCK_ACT_SHRINK = 0.8        # 相对换手萎缩倍数
 
 
 def _lock_state(cond_lock, cond_unlock):
-    """把 (开锁条件, 关锁条件) 映射为 locked/unlocked/unknown。"""
+    """把 (开锁条件, 关锁条件) 映射为 locked/unlocked/neutral。
+
+    数据缺失的情况由调用方直接置 unknown，不进入本函数——避免把「指标中性」
+    与「数据缺失」混为一谈。
+    """
     if cond_lock:
         return "locked"
     if cond_unlock:
         return "unlocked"
-    return "unknown"
+    return "neutral"
 
 
 def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
@@ -1366,7 +1370,10 @@ def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
       fund_flow_df:  个股主力资金流 DataFrame（akshare 原列名，可空）
 
     返回 dict（字段缺失时为 null）：
-      trend_lock / fund_lock / activity_lock / chip_lock : "locked"/"unlocked"/"unknown"
+      trend_lock / fund_lock / activity_lock / chip_lock :
+          "locked"（明确开）/ "unlocked"（明确关）
+          / "neutral"（数据齐全但指标中性，不构成开或关）
+          / "unknown"（数据缺失）
       locked_count : 0~4（已知为 locked 的锁数）
       resonance    : "all_locked"/"all_unlocked"/"partial"/"insufficient"
       overheat     : True/False/None（趋势锁开但 RSI/乖离过热时 True，数据不足 None）
@@ -1506,6 +1513,7 @@ def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
     else:
         resonance = "partial"
 
+    # quality 只反映「数据缺失」：neutral（指标中性）不算缺失，仍视为 ok
     if all(s == "unknown" for s in states):
         quality = "insufficient"
     elif any(s == "unknown" for s in states):
