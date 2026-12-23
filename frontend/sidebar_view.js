@@ -254,6 +254,55 @@ export default {
         insufficient: "数据不足",
       }[tl.resonance] || tl.resonance || "--";
     },
+    chan() {
+      const c = (this.snap && this.snap.chan) || null;
+      if (!c || c.quality === "insufficient") return null;
+      return c;
+    },
+    chanDivText() {
+      const c = this.chan;
+      if (!c) return "--";
+      const d = c.divergence || {};
+      const t = { top: "顶背驰", bottom: "底背驰" }[d.type];
+      if (!t) return "无";
+      return typeof d.ratio === "number" ? t + "（力度比 " + d.ratio.toFixed(2) + "）" : t;
+    },
+    chanCenters() {
+      const c = this.chan;
+      const cs = (c && c.centers) || [];
+      return Array.isArray(cs) ? cs.slice(-3) : [];
+    },
+    rating() {
+      const r = (this.snap && this.snap.rating) || null;
+      if (!r || r.buy_score == null) return null;
+      return r;
+    },
+    ratingItems() {
+      const r = this.rating;
+      if (!r) return [];
+      const style = {
+        strong_buy: { text: "强", color: "#ef4444", bg: "rgba(239,68,68,0.12)" },
+        buy: { text: "偏强", color: "#f97316", bg: "rgba(249,115,22,0.12)" },
+        neutral: { text: "中性", color: "#f59e0b", bg: "rgba(245,158,11,0.10)" },
+        sell: { text: "偏弱", color: "#22c55e", bg: "rgba(34,197,94,0.12)" },
+        strong_sell: { text: "弱", color: "#16a34a", bg: "rgba(22,163,74,0.14)" },
+      };
+      const defs = [
+        { key: "buy", name: "买入评级", score: r.buy_score, level: r.buy_rating },
+        { key: "sell", name: "卖出评级", score: r.sell_score, level: r.sell_rating },
+      ];
+      return defs.map((d) => {
+        const s = style[d.level] || { text: d.level || "--", color: "#94a3b8", bg: "rgba(148,163,184,0.10)" };
+        return {
+          key: d.key,
+          name: d.name,
+          score: typeof d.score === "number" ? d.score.toFixed(1) : "--",
+          text: s.text,
+          color: s.color,
+          bg: s.bg,
+        };
+      });
+    },
     disclaimer() {
       return (this.snap && this.snap.disclaimer) || FALLBACK_DISCLAIMER;
     },
@@ -594,6 +643,44 @@ export default {
           tlLine += "，⚠️趋势过热（RSI/乖离偏高，买点风险偏高）";
         }
         lines.push(tlLine);
+      }
+      const ch = this.chan;
+      if (ch) {
+        const div = ch.divergence || {};
+        const divTxt = { top: "顶背驰", bottom: "底背驰" }[div.type] || "无";
+        const cs = (ch.centers || []).slice(-1)[0];
+        let chLine =
+          "缠论结构（分型/笔/线段/中枢/背驰，规则化复刻，参考信号，非买卖指令）：" +
+          "笔 " + (ch.bi || []).length +
+          " / 线段 " + (ch.segments || []).length +
+          " / 中枢 " + (ch.centers || []).length +
+          "，趋势 " + (ch.trend || "--") +
+          "，背驰 " + divTxt +
+          (typeof div.ratio === "number" ? "（力度比 " + div.ratio.toFixed(2) + "）" : "") +
+          (cs ? "，最近中枢 " + this.fmt(cs.zd) + " ~ " + this.fmt(cs.zg) : "") +
+          "，数据充分度 " + (ch.quality || "--");
+        lines.push(chLine);
+      }
+      const rt = this.rating;
+      if (rt) {
+        let rtLine =
+          "买入/卖出评级（聚合 advice_signals + three_locks + chan 评分，参考信号，非买卖指令）：" +
+          "买入评分 " + this.fmt(rt.buy_score, 1) + "（" + (rt.buy_rating || "--") + "）" +
+          " / 卖出评分 " + this.fmt(rt.sell_score, 1) + "（" + (rt.sell_rating || "--") + "）" +
+          "，数据充分度 " + (rt.rating_quality || "--");
+        if (rt.overheat === true) {
+          rtLine += "，⚠️趋势过热（买入评级已降一档）";
+        }
+        if (rt.divergence_veto === "top") {
+          rtLine += "，顶背驰（已计入缠论分量）";
+        } else if (rt.divergence_veto === "bottom") {
+          rtLine += "，底背驰（已计入缠论分量）";
+        }
+        const cch = rt.components && rt.components.chan;
+        if (cch && cch.normalized != null) {
+          rtLine += "，缠论分量 " + this.fmt(cch.normalized, 1);
+        }
+        lines.push(rtLine);
       }
       lines.push("");
       lines.push(
@@ -1141,6 +1228,67 @@ export default {
           规则化复刻的共振强弱参考信号，非买卖指令；缺失维度显示「未知」。
         </div>
       </div>
+
+      <!-- 买入/卖出评级（聚合 advice_signals + three_locks 评分，参考信号） -->
+      <div v-if="rating"
+        style="background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:12px;color:#aaa;font-weight:600;">买入/卖出评级（信号聚合参考）</span>
+          <span style="flex:1;"></span>
+          <span style="font-size:10px;color:#666;">数据充分度 {{ rating.rating_quality || '--' }}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <span v-for="it in ratingItems" :key="it.key"
+            :style="{ padding: '2px 8px', borderRadius: '10px', fontSize: '11px', border: '1px solid ' + it.color, color: it.color, background: it.bg }">
+            {{ it.name }} {{ it.score }} · {{ it.text }}
+          </span>
+        </div>
+        <div v-if="rating.overheat === true" style="font-size:11px;color:#f59e0b;">
+          ⚠️ 趋势过热（RSI/乖离偏高），买入评级已降一档
+        </div>
+        <div v-if="rating.divergence_veto === 'top'" style="font-size:11px;color:#888;">
+          顶背驰（力度衰减，已计入缠论分量）
+        </div>
+        <div v-if="rating.divergence_veto === 'bottom'" style="font-size:11px;color:#888;">
+          底背驰（力度衰减，已计入缠论分量）
+        </div>
+        <div v-if="rating.components && rating.components.chan && rating.components.chan.normalized != null"
+          style="font-size:10px;color:#888;">
+          分量：advice {{ rating.components.advice && rating.components.advice.normalized != null ? rating.components.advice.normalized : '--' }}
+          · 四锁 {{ rating.components.locks && rating.components.locks.normalized != null ? rating.components.locks.normalized : '--' }}
+          · 缠论 {{ rating.components.chan.normalized }}
+        </div>
+        <div style="font-size:10px;color:#666;line-height:1.5;">
+          聚合 advice_signals（45%）+ three_locks（30%）+ chan 缠论（25%）评分的规则化参考信号，非买卖指令；数据不足时评级为 null。
+        </div>
+      </div>
+
+      <!-- 缠论结构（分型/笔/线段/中枢/背驰，参考信号） -->
+      <div v-if="chan"
+        style="background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:12px;color:#aaa;font-weight:600;">缠论结构（分型/笔/线段/中枢/背驰）</span>
+          <span style="flex:1;"></span>
+          <span style="font-size:10px;color:#666;">数据充分度 {{ chan.quality || '--' }}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px 14px;font-size:11px;color:#aaa;">
+          <span>笔：{{ (chan.bi || []).length }}</span>
+          <span>线段：{{ (chan.segments || []).length }}</span>
+          <span>中枢：{{ (chan.centers || []).length }}</span>
+          <span>趋势：{{ chan.trend || '--' }}</span>
+          <span>背驰：{{ chanDivText }}</span>
+        </div>
+        <div v-if="chanCenters.length > 0" style="display:flex;flex-wrap:wrap;gap:5px;">
+          <span v-for="(c, i) in chanCenters" :key="i"
+            style="padding:1px 7px;background:#252526;border:1px solid #3c3c3c;border-radius:9px;font-size:10px;color:#ddd;">
+            中枢 {{ fmt(c.zd) }} ~ {{ fmt(c.zg) }}（{{ c.bi_count || 0 }} 笔）
+          </span>
+        </div>
+        <div style="font-size:10px;color:#666;line-height:1.5;">
+          规则化复刻的缠论结构（分型→笔→线段→中枢→背驰），参考信号，非买卖指令；数据不足时不展示。
+        </div>
+      </div>
+
       <!-- 市场情绪（涨停池） -->
       <div v-if="zt"
         style="background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">

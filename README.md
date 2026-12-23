@@ -97,6 +97,52 @@ jarvis --install-plugin <repo 或本地路径>
 > "趋势+资金+活跃度"共振逻辑复刻并补充筹码维度与过热否决，存在**滞后性、震荡市假信号**等局限，
 > 仅供参考，**不构成买卖指令**。
 
+## 缠论（chan）
+
+按缠论公开定义做**规则化复刻**（非官方算法），基于日K（≥20 根）纯内存计算，
+随 `stock_predict` / `stock_analyze(tech)` / 侧边栏返回 `chan` 块：
+
+| 字段 | 含义 |
+|---|---|
+| `fractals` | 顶/底分型列表（中间高点最高且低点最高 → 顶分型；反之底分型，严格不等） |
+| `bi` | 笔列表：同类型分型合并取极端，相邻笔最小间隔 ≥4 根K线，顶底交替 |
+| `segments` | 线段：同向笔连续 ≥3 笔构成 |
+| `centers` | 中枢：连续 3 笔重叠区间 `[max(low), min(high)]`，`zd < zg` 有效，向后延伸合并；含 `zd`/`zg`/`bi_count` |
+| `divergence` | 背驰：最后两笔同向笔创新高/新低且 MACD 柱面积比 < 0.8 → `type` 为 `top`/`bottom`，附 `ratio`/`prev_area`/`curr_area` |
+| `trend` | 最后一笔方向：`up` / `down` |
+| `quality` | `ok`（笔 ≥3）/ `partial`（笔 <3）/ `insufficient`（日K 不足 20 根或无法识别结构） |
+
+- 常量：`_CHAN_MIN_BARS=20`、`_CHAN_BI_MIN_GAP=4`、`_CHAN_DIVERGENCE_RATIO=0.8`、`_CHAN_MAX_POINTS=30`。
+- `data_quality["chan"]` 同步标注该块状态；数据不足时 `chan` 为 null 或 `quality=insufficient`，不臆造结构。
+
+> ⚠️ 缠论本身是主观性较强的技术分析体系，本块为**规则化近似复刻**（分型/笔/中枢的严格定义、
+> 线段划分、背驰判定均做了简化），存在滞后与误判，仅供参考，**不构成买卖指令**。
+
+## 买入/卖出评级（rating）
+
+把插件已有的三类评分（advice_signals / three_locks / chan）**聚合**为一个 0~100 的买入评分与对称的卖出评分，
+随 `stock_predict` / `stock_analyze(tech)` / 侧边栏返回 `rating` 块：
+
+- **advice 分量**（权重 0.45）：`advice_signals.direction_score`（-100~100）线性归一到 0~100；
+  `signal_quality == "insufficient"` 时不参与。
+- **locks 分量**（权重 0.30）：`(locked_count − unlocked_count) / 4` 映射到 0~100 再归一到 0~100；
+  四锁全 unknown 时不参与。
+- **chan 分量**（权重 0.25）：缠论结构折算 0~100（基准 0 分，归一后 = 50）：
+  趋势方向 `up +15 / down −15`；收盘价在最近中枢上方 `+10` / 下方 `−10` / 中枢内 `0`；
+  底背驰 `+10` / 顶背驰 `−10`；最后线段方向 `up +10 / down −10`；原始分裁剪到 −50~+50 后 `+50` 归一。
+  `chan.quality == "insufficient"` 或无笔时不参与。
+- 三分量按权重加权后**按可用权重重新归一**得 `buy_score`；`sell_score = 100 − buy_score`。
+- 档位阈值：`≥70 strong_buy` / `≥55 buy` / `≥45 neutral` / `≥30 sell` / `<30 strong_sell`。
+- `overheat=true`（三把锁判定趋势过热）时 `buy_rating` **降一档**（分数不变）。
+- `divergence_veto`：仅**记录背驰方向**（`top` / `bottom` / `null`），**不再影响评级档位**。
+  背驰只通过 chan 分量计一次分（底背驰 `+10` / 顶背驰 `−10`），避免同一信号被重复放大。
+- `rating_quality`：三来源都可用 `ok`，缺任一 `partial`，都不可用 `insufficient`（此时分数为 null）。
+- 返回字段：`buy_score` / `sell_score` / `buy_rating` / `sell_rating` / `overheat` / `divergence_veto` /
+  `components{advice,locks,chan}` / `rating_quality`。
+
+> ⚠️ 评级是**信号聚合的参考值**，不是投资建议，也不是买卖指令；`neutral` 表示多空信号相当，
+> 不等于"观望建议"。`data_quality["rating"]` 同步标注该块状态。
+
 ## 侧边栏数据面板
 
 `frontend/sidebar_view.js` 提供可视化面板：
@@ -107,6 +153,9 @@ jarvis --install-plugin <repo 或本地路径>
 - 筹码类指标：CYC5/13/34/∞、CYS13、CYF、CYR、获利盘比例、CYD、CYDD、CYMR、CYQK、CYQKR
 - 筹码分布 CYQ 卡片：获利比例、平均成本、90%/70%成本区间与集中度、近10日获利比例
 - 日K线 SVG 自绘（蜡烛 + MA5/MA20 + 成交量）
+- 三把锁卡片（趋势/资金/活跃度/筹码四锁 + 共振强弱 + 过热提示）
+- 买入/卖出评级卡片（买入/卖出评分与档位、过热降档提示）
+- 缠论结构卡片（笔/线段/中枢数量、趋势方向、背驰、最近中枢区间）
 - 主力资金近 10 日、市场情绪（涨停家数/最高连板/行业分布）、大盘环境、相关新闻
 - 数据可用性指示（✅ / ❌）
 - 「🤖 让 Agent 分析这只股票」：把结构化数据摘要发给当前 Agent，结论在对话中给出
@@ -156,6 +205,13 @@ stock-predictor/
 
 ## 变更历史
 
+- **v0.2.8**：买入/卖出评级纳入缠论分量（advice 45% + three_locks 30% + chan 25%），
+  新增 `components.chan` 与 `divergence_veto` 字段（后者仅记录背驰方向，不影响评级档位）。
+  背驰只在 chan 分量里计一次分（底背驰 +10 / 顶背驰 −10），不再额外降档（避免同一信号重复放大）。
+- **v0.2.7**：新增「缠论（chan）」结构计算（分型/笔/线段/中枢/背驰，规则化复刻）与
+  「买入/卖出评级（rating）」信号聚合（advice 60% + three_locks 40%，5 档阈值，过热降档），
+  覆盖数据层（`get_snapshot` 的 `chan`/`rating` 与 `data_quality` 对应键）、Agent 工具输出、
+  侧边栏卡片与 buildPrompt 文本、文档与测试。
 - **v0.2.6**：新增筹码类指标 CY\* 家族（CYC5/13/34/∞、CYS13、CYR、CYF、CYD、CYDD、CYMR、CYQK、CYQKR）
   与东财源筹码分布 CYQ（获利比例/成本区间/集中度），覆盖数据层、Agent 工具、侧边栏面板与文档；
   修复东财源成交量单位（手→股）保证 CYC 数值正确。

@@ -362,6 +362,73 @@ def _fmt_three_locks(tl):
     return lines
 
 
+_CHAN_TREND_TXT = {"up": "向上笔", "down": "向下笔"}
+_CHAN_DIV_TXT = {"top": "顶背驰", "bottom": "底背驰"}
+
+
+def _fmt_chan(chan):
+    """格式化「缠论」结构块（分型/笔/线段/中枢/背驰，参考信号，非买卖指令）。"""
+    lines = ["", "【缠论结构】（分型/笔/线段/中枢/背驰，规则化复刻，参考信号，非买卖指令）"]
+    if not chan or chan.get("quality") == "insufficient":
+        lines.append("  缠论数据不足（日K不足或无法识别结构）。")
+        return lines
+    bi = chan.get("bi") or []
+    segs = chan.get("segments") or []
+    centers = chan.get("centers") or []
+    div = chan.get("divergence") or {}
+    lines.append("  | 项目 | 值 |")
+    lines.append("  |---|---|")
+    lines.append(f"  | 笔数量 | {len(bi)} |")
+    lines.append(f"  | 线段数量 | {len(segs)} |")
+    lines.append(f"  | 中枢数量 | {len(centers)} |")
+    if centers:
+        c = centers[-1]
+        lines.append(f"  | 最近中枢 | {c.get('zd')} ~ {c.get('zg')}（{c.get('bi_count')} 笔） |")
+    lines.append(f"  | 趋势方向 | {_CHAN_TREND_TXT.get(chan.get('trend'), chan.get('trend') or '--')} |")
+    if div.get("type"):
+        lines.append(
+            f"  | 背驰 | {_CHAN_DIV_TXT.get(div.get('type'), div.get('type'))}"
+            f"（力度比 {div.get('ratio')}） |"
+        )
+    else:
+        lines.append("  | 背驰 | 无 |")
+    lines.append(f"  | 数据充分度 | {chan.get('quality')} |")
+    lines.append("  > ⚠️ 缠论为公开通行规则的简化复刻（笔/线段/中枢/背驰），存在滞后与主观性；仅供参考，不构成买卖指令。")
+    return lines
+
+
+_RATING_TXT = {
+    "strong_buy": "强（买入评级最高档）",
+    "buy": "偏强",
+    "neutral": "中性",
+    "sell": "偏弱",
+    "strong_sell": "弱（卖出评级最高档）",
+}
+
+
+def _fmt_rating(rating):
+    """格式化「买入/卖出评级」块（聚合 advice_signals + three_locks + chan 评分，参考信号，非买卖指令）。"""
+    lines = ["", "【买入/卖出评级】（聚合 advice_signals + three_locks + chan 评分，参考信号，非买卖指令）"]
+    if not rating:
+        lines.append("  评级数据不足。")
+        return lines
+    lines.append("  | 项目 | 值 |")
+    lines.append("  |---|---|")
+    lines.append(f"  | 买入评分 | {_f(rating.get('buy_score'), 1)} / 100 |")
+    lines.append(f"  | 卖出评分 | {_f(rating.get('sell_score'), 1)} / 100 |")
+    lines.append(f"  | 买入评级 | {_RATING_TXT.get(rating.get('buy_rating'), rating.get('buy_rating') or '--')} |")
+    lines.append(f"  | 卖出评级 | {_RATING_TXT.get(rating.get('sell_rating'), rating.get('sell_rating') or '--')} |")
+    if rating.get("divergence_veto") == "top":
+        lines.append("  | 背驰 | 顶背驰（已计入缠论分量，不再额外降档） |")
+    elif rating.get("divergence_veto") == "bottom":
+        lines.append("  | 背驰 | 底背驰（已计入缠论分量，不再额外降档） |")
+    if rating.get("overheat") is True:
+        lines.append("  | ⚠️ 过热否决 | 趋势锁开但 RSI/乖离过热，买入评级已降一档 |")
+    lines.append(f"  | 数据充分度 | {rating.get('rating_quality')} |")
+    lines.append("  > ⚠️ 评级为规则化信号聚合（advice 45% + 四锁 30% + 缠论 25%），非投资建议，不构成买卖指令。")
+    return lines
+
+
 class StockPredictTool:
     name = "stock_predict"
     description = (
@@ -426,6 +493,8 @@ class StockPredictTool:
             lines += _fmt_macro(snap.get("margin"), snap.get("north_flow"), snap.get("unlock"))
             lines += _fmt_advice(snap.get("advice_signals"))
             lines += _fmt_three_locks(snap.get("three_locks"))
+            lines += _fmt_chan(snap.get("chan"))
+            lines += _fmt_rating(snap.get("rating"))
             lines += _fmt_quality(snap.get("data_quality") or {})
 
             lines.append("")

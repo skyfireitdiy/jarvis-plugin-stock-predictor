@@ -120,6 +120,27 @@ def _dim_tech(code, snap):
         if tl.get("overheat") is True:
             line += "  ⚠️过热"
         lines.append(line)
+    chan = snap.get("chan")
+    if chan and chan.get("quality") != "insufficient":
+        div = chan.get("divergence") or {}
+        div_txt = {"top": "顶背驰", "bottom": "底背驰"}.get(div.get("type"), "无")
+        lines.append(
+            f"  缠论：笔 {len(chan.get('bi') or [])} / 线段 {len(chan.get('segments') or [])} / "
+            f"中枢 {len(chan.get('centers') or [])}  趋势 {chan.get('trend') or '--'}  "
+            f"背驰 {div_txt}（数据充分度 {chan.get('quality')}）"
+        )
+    rating = snap.get("rating")
+    if rating and rating.get("buy_score") is not None:
+        line = (
+            f"  买入/卖出评级：买入 {_f(rating.get('buy_score'), 1)}（{rating.get('buy_rating')}） / "
+            f"卖出 {_f(rating.get('sell_score'), 1)}（{rating.get('sell_rating')}）  "
+            f"数据充分度 {rating.get('rating_quality')}"
+        )
+        if rating.get("divergence_veto") == "top":
+            line += "  顶背驰（已计入缠论分量）"
+        elif rating.get("divergence_veto") == "bottom":
+            line += "  底背驰（已计入缠论分量）"
+        lines.append(line)
     return lines
 
 

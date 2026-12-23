@@ -1536,6 +1536,478 @@ def compute_three_locks(symbol, kline_df, indicators, fund_flow_df=None):
 
 
 # ---------------------------------------------------------------------------
+# 缠论（chan）—— 分型 / 笔 / 线段 / 中枢 / 背驰（规则化复刻，纯内存计算）
+# ---------------------------------------------------------------------------
+# 说明：缠论为技术分析流派（缠中说禅），本模块按公开通行规则做**规则化复刻**，
+# 只输出结构化的客观结构（分型/笔/线段/中枢/背驰），**不输出买卖结论**。
+# 口径（简化版，公开通行规则）：
+#   分型（fractal）：连续 3 根 K 线，中间那根的高点最高且低点最高 → 顶分型；
+#                   中间那根的低点最低且高点最低 → 底分型。
+#   笔（bi）      ：顶分型与底分型交替出现，且两者之间至少间隔 1 根独立 K 线
+#                   （即分型中心索引差 ≥ 4，含包含关系处理后的简化口径）。
+#   线段（segment）：至少 3 笔且首尾同向，简化口径为「同向笔连续 ≥3 笔」。
+#   中枢（center） ：连续 3 笔的重叠区间 [max(低点), min(高点)]，且区间有效（低<高）。
+#   背驰（divergence）：同向两笔（或两段）创新高/新低，但 MACD 柱面积（力度）
+#                   明显缩小 → 顶背驰/底背驰。
+# 数据不足时返回 quality=insufficient，不抛异常、不臆断。
+_CHAN_MIN_BARS = 20            # 少于该根数视为数据不足
+_CHAN_BI_MIN_GAP = 4           # 笔的最小分型中心间隔（含包含关系处理后的简化口径）
+_CHAN_DIVERGENCE_RATIO = 0.8   # 背驰判定：后段力度 / 前段力度 < 该比例
+_CHAN_MAX_POINTS = 30          # 输出时最多保留的笔/分型数量（控制体积）
+
+
+def _chan_fractals(highs, lows):
+    """识别分型（顶/底）。返回 list[dict]：{idx, type, price, date}。
+    顶分型：中间 K 线高点最高且低点最高；底分型：中间 K 线低点最低且高点最低。
+    """
+    out = []
+    n = len(highs)
+    for i in range(1, n - 1):
+        h0, h1, h2 = highs[i - 1], highs[i], highs[i + 1]
+        l0, l1, l2 = lows[i - 1], lows[i], lows[i + 1]
+        if None in (h0, h1, h2, l0, l1, l2):
+            continue
+        if h1 > h0 and h1 > h2 and l1 > l0 and l1 > l2:
+            out.append({"idx": i, "type": "top", "price": h1})
+        elif l1 < l0 and l1 < l2 and h1 < h0 and h1 < h2:
+            out.append({"idx": i, "type": "bottom", "price": l1})
+    return out
+
+
+def _chan_bi(fractals):
+    """由分型序列构造笔（顶底交替 + 最小间隔约束）。返回 list[dict]：
+    {start_idx, end_idx, direction, start_price, end_price, high, low}。
+    """
+    bis = []
+    if not fractals:
+        return bis
+    # 先做「同类型分型取更极端者」的合并：连续同类型只保留更极端的那个
+    merged = []
+    for f in fractals:
+        if merged and merged[-1]["type"] == f["type"]:
+            if f["type"] == "top" and f["price"] > merged[-1]["price"]:
+                merged[-1] = f
+            elif f["type"] == "bottom" and f["price"] < merged[-1]["price"]:
+                merged[-1] = f
+        else:
+            merged.append(f)
+    # 再按最小间隔筛选，构造交替的笔
+    anchor = merged[0]
+    for f in merged[1:]:
+        if f["type"] == anchor["type"]:
+            # 同类型：取更极端者作为新的起点
+            if (f["type"] == "top" and f["price"] > anchor["price"]) or \
+               (f["type"] == "bottom" and f["price"] < anchor["price"]):
+                anchor = f
+            continue
+        if f["idx"] - anchor["idx"] < _CHAN_BI_MIN_GAP:
+            continue
+        direction = "up" if anchor["type"] == "bottom" else "down"
+        bis.append({
+            "start_idx": anchor["idx"],
+            "end_idx": f["idx"],
+            "direction": direction,
+            "start_price": anchor["price"],
+            "end_price": f["price"],
+            "high": max(anchor["price"], f["price"]),
+            "low": min(anchor["price"], f["price"]),
+        })
+        anchor = f
+    return bis
+
+
+def _chan_segments(bis):
+    """由笔构造线段（简化口径：同向笔连续 ≥3 笔构成一段）。返回 list[dict]：
+    {start_idx, end_idx, direction, start_price, end_price, bi_count}。
+    """
+    segs = []
+    if not bis:
+        return segs
+    i = 0
+    n = len(bis)
+    while i < n:
+        direction = bis[i]["direction"]
+        j = i
+        while j + 1 < n and bis[j + 1]["direction"] == direction:
+            j += 1
+        count = j - i + 1
+        if count >= 3:
+            segs.append({
+                "start_idx": bis[i]["start_idx"],
+                "end_idx": bis[j]["end_idx"],
+                "direction": direction,
+                "start_price": bis[i]["start_price"],
+                "end_price": bis[j]["end_price"],
+                "bi_count": count,
+            })
+        i = j + 1
+    return segs
+
+
+def _chan_centers(bis):
+    """由连续 3 笔的重叠区间构造中枢。返回 list[dict]：
+    {start_idx, end_idx, zg, zd, bi_count}（zg=区间上沿, zd=区间下沿）。
+    """
+    centers = []
+    if len(bis) < 3:
+        return centers
+    i = 0
+    n = len(bis)
+    while i + 2 < n:
+        trio = bis[i:i + 3]
+        zg = min(b["high"] for b in trio)
+        zd = max(b["low"] for b in trio)
+        if zd < zg:
+            # 向后延伸：后续笔仍与区间有重叠则并入同一中枢
+            j = i + 2
+            while j + 1 < n and bis[j + 1]["high"] >= zd and bis[j + 1]["low"] <= zg:
+                j += 1
+            centers.append({
+                "start_idx": trio[0]["start_idx"],
+                "end_idx": bis[j]["end_idx"],
+                "zg": round(float(zg), 4),
+                "zd": round(float(zd), 4),
+                "bi_count": j - i + 1,
+            })
+            i = j + 1
+        else:
+            i += 1
+    return centers
+
+
+def _chan_divergence(bis, macd_hist):
+    """背驰判定：同向相邻两笔创新高/新低但 MACD 柱面积缩小 → 顶/底背驰。
+    返回 dict：{type: "top"/"bottom"/None, ratio, prev_area, curr_area}。
+    """
+    empty = {"type": None, "ratio": None, "prev_area": None, "curr_area": None}
+    if len(bis) < 3 or macd_hist is None:
+        return empty
+
+    def _area(b):
+        seg = macd_hist[b["start_idx"]:b["end_idx"] + 1]
+        if seg is None or len(seg) == 0:
+            return None
+        vals = [abs(float(v)) for v in seg if v is not None and not math.isnan(float(v))]
+        return sum(vals) if vals else None
+
+    # 取最后两笔同向的笔（中间隔一笔反向）
+    last = bis[-1]
+    prev_same = None
+    for k in range(len(bis) - 2, -1, -1):
+        if bis[k]["direction"] == last["direction"]:
+            prev_same = bis[k]
+            break
+    if prev_same is None:
+        return empty
+    a_prev, a_curr = _area(prev_same), _area(last)
+    if not a_prev or not a_curr or a_prev <= 0:
+        return empty
+    ratio = round(a_curr / a_prev, 4)
+    if last["direction"] == "up" and last["high"] > prev_same["high"] and ratio < _CHAN_DIVERGENCE_RATIO:
+        return {"type": "top", "ratio": ratio, "prev_area": round(a_prev, 4), "curr_area": round(a_curr, 4)}
+    if last["direction"] == "down" and last["low"] < prev_same["low"] and ratio < _CHAN_DIVERGENCE_RATIO:
+        return {"type": "bottom", "ratio": ratio, "prev_area": round(a_prev, 4), "curr_area": round(a_curr, 4)}
+    return empty
+
+
+def compute_chan(symbol, kline_df, indicators=None):
+    """计算缠论结构（分型/笔/线段/中枢/背驰），纯内存、可单测。
+    参数：
+      symbol:     股票代码（str）
+      kline_df:   日K DataFrame（含 date/open/high/low/close，可含 macd 列）
+      indicators: 最新一日指标 dict（可空）
+    返回 dict（字段缺失时为 null）：
+      fractals / bi / segments / centers / divergence / trend / quality
+    错误语义：不抛异常；数据不足时 quality=insufficient。
+    """
+    empty = {
+        "fractals": [],
+        "bi": [],
+        "segments": [],
+        "centers": [],
+        "divergence": {"type": None, "ratio": None, "prev_area": None, "curr_area": None},
+        "trend": None,
+        "quality": "insufficient",
+    }
+    if kline_df is None or not isinstance(kline_df, pd.DataFrame) or kline_df.empty:
+        return empty
+    if len(kline_df) < _CHAN_MIN_BARS:
+        return empty
+    if not all(c in kline_df.columns for c in ("high", "low")):
+        return empty
+    highs = [_safe_float(v) for v in kline_df["high"].tolist()]
+    lows = [_safe_float(v) for v in kline_df["low"].tolist()]
+    dates = None
+    if "date" in kline_df.columns:
+        dates = [str(v)[:10] for v in kline_df["date"].tolist()]
+    fractals = _chan_fractals(highs, lows)
+    for f in fractals:
+        f["date"] = dates[f["idx"]] if dates and f["idx"] < len(dates) else None
+    bis = _chan_bi(fractals)
+    for b in bis:
+        b["start_date"] = dates[b["start_idx"]] if dates and b["start_idx"] < len(dates) else None
+        b["end_date"] = dates[b["end_idx"]] if dates and b["end_idx"] < len(dates) else None
+    segments = _chan_segments(bis)
+    centers = _chan_centers(bis)
+    macd_hist = None
+    if "macd" in kline_df.columns:
+        macd_hist = [_safe_float(v) for v in kline_df["macd"].tolist()]
+    divergence = _chan_divergence(bis, macd_hist)
+    # 趋势方向：最后一笔方向 + 是否处于中枢内
+    trend = None
+    if bis:
+        trend = "up" if bis[-1]["direction"] == "up" else "down"
+    # 数据充分度：分型/笔不足视为 partial
+    if not bis:
+        quality = "partial"
+    elif len(bis) < 3:
+        quality = "partial"
+    else:
+        quality = "ok"
+    return {
+        "fractals": fractals[-_CHAN_MAX_POINTS:],
+        "bi": bis[-_CHAN_MAX_POINTS:],
+        "segments": segments[-_CHAN_MAX_POINTS:],
+        "centers": centers[-_CHAN_MAX_POINTS:],
+        "divergence": divergence,
+        "trend": trend,
+        "quality": quality,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 买入/卖出评级（rating）—— 集中所有买入信号评分，聚合为统一评级
+# ---------------------------------------------------------------------------
+# 说明：把插件现有的两块规则化信号（advice_signals 方向得分 + three_locks 四锁共振）
+# 聚合为统一的 0~100 评分与 5 档评级，供 Agent 与前端直接引用。
+# 口径（三个分量，全部指标都为这两个决策服务）：
+#   advice 分量：direction_score（−100~+100）线性映射到 0~100（(score+100)/2）
+#   locks  分量：四锁得分 = (locked_count − unlocked_count) / 4 × 100，映射到 0~100
+#   chan   分量：缠论结构得分（见 _chan_rating_score），映射到 0~100
+#   buy_score = 0.45 × advice + 0.30 × locks + 0.25 × chan
+#               （缺失来源不参与加权，按可用权重重归一）
+#   sell_score = 100 − buy_score（对称取反）
+#   5 档评级：≥70 强 / ≥55 偏强 / ≥45 中性 / ≥30 偏弱 / <30 弱
+#   过热否决：three_locks.overheat=true 时买入评级降一档（不改变分数）
+#   背驰：±10 分计入 chan 分量；divergence_veto 仅记录方向（top/bottom），不再额外降档
+#   rating_quality：ok / partial / insufficient（来源缺失时降级，不伪造）
+# 保持"纯数据"定位：只输出评级与评分，**不输出买卖结论**。
+_RATING_W_ADVICE = 0.45
+_RATING_W_LOCKS = 0.30
+_RATING_W_CHAN = 0.25
+_RATING_LEVELS = (
+    (70, "strong_buy"),
+    (55, "buy"),
+    (45, "neutral"),
+    (30, "sell"),
+    (0, "strong_sell"),
+)
+_RATING_LEVEL_ORDER = ["strong_sell", "sell", "neutral", "buy", "strong_buy"]
+
+
+def _rating_level(score):
+    """把 0~100 的分数映射为 5 档评级。"""
+    for threshold, name in _RATING_LEVELS:
+        if score >= threshold:
+            return name
+    return "strong_sell"
+
+
+def _rating_downgrade(level):
+    """评级降一档（用于过热否决）。"""
+    try:
+        i = _RATING_LEVEL_ORDER.index(level)
+    except ValueError:
+        return level
+    return _RATING_LEVEL_ORDER[max(0, i - 1)]
+
+
+def _chan_rating_score(chan):
+    """把缠论结构（compute_chan 返回）折算为 0~100 的买入倾向分（纯内存，可单测）。
+
+    口径（规则化近似，非官方算法）：
+      基准 0 分（归一后 = 50，即中性）
+      + 趋势方向：最后一笔 up → +15，down → −15
+      + 中枢位置：收盘价在最近中枢上方 → +10，下方 → −10，中枢内 → 0
+      + 背驰：底背驰 → +10，顶背驰 → −10（只计分，不再额外降档）
+      + 线段方向：最后一段 up → +10，down → −10
+    返回 dict：{score, normalized, trend, position, divergence, segment, quality}
+      score 为 −50~+50 的原始分，normalized 为 0~100 归一值。
+    数据不足（quality=insufficient 或无法识别结构）时返回 None（不参与加权）。
+    """
+    if not isinstance(chan, dict):
+        return None
+    if (chan.get("quality") or "insufficient") == "insufficient":
+        return None
+    bis = chan.get("bi") or []
+    if not bis:
+        return None
+    score = 0.0
+    trend = chan.get("trend")
+    if trend == "up":
+        score += 15.0
+    elif trend == "down":
+        score -= 15.0
+    # 中枢位置：用最后一笔的结束价（= 最新价近似）与最近中枢上下沿比较
+    position = None
+    centers = chan.get("centers") or []
+    if centers:
+        c = centers[-1]
+        zd, zg = _safe_float(c.get("zd")), _safe_float(c.get("zg"))
+        last_price = _safe_float(bis[-1].get("end_price"))
+        if zd is not None and zg is not None and last_price is not None:
+            if last_price > zg:
+                position = "above"
+                score += 10.0
+            elif last_price < zd:
+                position = "below"
+                score -= 10.0
+            else:
+                position = "inside"
+    # 背驰：底背驰偏多、顶背驰偏空（±10 分，唯一计分处；compute_rating 不再额外降档）
+    div = chan.get("divergence") or {}
+    div_type = div.get("type")
+    if div_type == "bottom":
+        score += 10.0
+    elif div_type == "top":
+        score -= 10.0
+    # 线段方向
+    seg_dir = None
+    segs = chan.get("segments") or []
+    if segs:
+        seg_dir = segs[-1].get("direction")
+        if seg_dir == "up":
+            score += 10.0
+        elif seg_dir == "down":
+            score -= 10.0
+    score = max(-50.0, min(50.0, score))
+    # 归一：score 的 −50~+50 线性映射到 0~100（score=0 → 50）
+    normalized = max(0.0, min(100.0, score + 50.0))
+    return {
+        "score": round(score, 2),
+        "normalized": round(normalized, 2),
+        "trend": trend,
+        "position": position,
+        "divergence": div_type,
+        "segment": seg_dir,
+        "quality": chan.get("quality"),
+    }
+
+
+def compute_rating(symbol, advice_signals=None, three_locks=None, chan=None):
+    """把现有信号聚合为买入/卖出评级（纯内存，可单测）。
+    参数：
+      symbol:         股票代码（str）
+      advice_signals: compute_advice_signals 的返回 dict（可空）
+      three_locks:    compute_three_locks 的返回 dict（可空）
+      chan:           compute_chan 的返回 dict（可空）
+    返回 dict（字段缺失时为 null）：
+      buy_score / sell_score / buy_rating / sell_rating /
+      overheat / divergence_veto / components / rating_quality
+    错误语义：不抛异常；三个来源都不可用时 rating_quality=insufficient。
+    """
+    empty = {
+        "buy_score": None,
+        "sell_score": None,
+        "buy_rating": None,
+        "sell_rating": None,
+        "overheat": None,
+        "divergence_veto": None,
+        "components": {},
+        "rating_quality": "insufficient",
+    }
+    adv = advice_signals if isinstance(advice_signals, dict) else None
+    tl = three_locks if isinstance(three_locks, dict) else None
+    ch = chan if isinstance(chan, dict) else None
+    components = {}
+    weighted = []  # [(weight, value_0_100)]
+    # --- advice 分量 ---
+    adv_score = _safe_float(adv.get("direction_score")) if adv else None
+    adv_ok = adv_score is not None and (adv.get("signal_quality") or "insufficient") != "insufficient"
+    if adv_ok:
+        adv_norm = max(0.0, min(100.0, (adv_score + 100.0) / 2.0))
+        components["advice"] = {
+            "direction_score": round(adv_score, 2),
+            "normalized": round(adv_norm, 2),
+            "quality": adv.get("signal_quality"),
+        }
+        weighted.append((_RATING_W_ADVICE, adv_norm))
+    else:
+        components["advice"] = {"direction_score": None, "normalized": None,
+                                "quality": (adv or {}).get("signal_quality")}
+    # --- locks 分量 ---
+    locks_ok = False
+    lock_norm = None
+    if tl and (tl.get("quality") or "insufficient") != "insufficient":
+        states = [tl.get(k) for k in ("trend_lock", "fund_lock", "activity_lock", "chip_lock")]
+        known = [s for s in states if s in ("locked", "unlocked", "neutral")]
+        if known:
+            locked = sum(1 for s in known if s == "locked")
+            unlocked = sum(1 for s in known if s == "unlocked")
+            raw = (locked - unlocked) / 4.0 * 100.0
+            lock_norm = max(0.0, min(100.0, (raw + 100.0) / 2.0))
+            locks_ok = True
+            components["locks"] = {
+                "locked_count": locked,
+                "unlocked_count": unlocked,
+                "known_count": len(known),
+                "raw_score": round(raw, 2),
+                "normalized": round(lock_norm, 2),
+                "quality": tl.get("quality"),
+            }
+    if not locks_ok:
+        components["locks"] = {"locked_count": None, "unlocked_count": None,
+                               "known_count": None, "raw_score": None,
+                               "normalized": None,
+                               "quality": (tl or {}).get("quality")}
+    if locks_ok:
+        weighted.append((_RATING_W_LOCKS, lock_norm))
+    # --- chan 分量（缠论结构：趋势/中枢位置/背驰/线段方向） ---
+    chan_comp = _chan_rating_score(ch)
+    if chan_comp is not None:
+        components["chan"] = chan_comp
+        weighted.append((_RATING_W_CHAN, chan_comp["normalized"]))
+    else:
+        components["chan"] = {
+            "score": None, "normalized": None, "trend": None, "position": None,
+            "divergence": None, "segment": None,
+            "quality": (ch or {}).get("quality"),
+        }
+    # --- 加权合成（缺失来源不参与，权重重归一）---
+    if not weighted:
+        empty["components"] = components
+        return empty
+    total_w = sum(w for w, _ in weighted)
+    buy_score = sum(w * v for w, v in weighted) / total_w
+    buy_score = round(max(0.0, min(100.0, buy_score)), 2)
+    sell_score = round(100.0 - buy_score, 2)
+    buy_rating = _rating_level(buy_score)
+    sell_rating = _rating_level(sell_score)
+    # --- 过热否决：买入评级降一档 ---
+    overheat = tl.get("overheat") if tl else None
+    if overheat is True:
+        buy_rating = _rating_downgrade(buy_rating)
+    # --- 背驰：只做记录，不再额外降档 ---
+    # 背驰的 ±10 分已计入 chan 分量（见 _chan_rating_score），若再降一档等于同一信号计两次；
+    # 与 overheat 的「只降档不计分」不同，这里选择「只计分不降档」。divergence_veto 字段保留
+    # 以维持向后兼容，取值仍为 top/bottom（表示方向），不再影响评级档位。
+    div_type = (ch.get("divergence") or {}).get("type") if ch else None
+    divergence_veto = div_type if div_type in ("top", "bottom") else None
+    # --- 数据充分度：三个来源齐全 ok，缺任一 partial（都不参与时已提前返回 insufficient）---
+    rating_quality = "ok" if len(weighted) == 3 else "partial"
+    return {
+        "buy_score": buy_score,
+        "sell_score": sell_score,
+        "buy_rating": buy_rating,
+        "sell_rating": sell_rating,
+        "overheat": overheat,
+        "divergence_veto": divergence_veto,
+        "components": components,
+        "rating_quality": rating_quality,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 数据汇总层：get_snapshot —— 一次取齐 Agent 分析所需的全部原始数据
 # ---------------------------------------------------------------------------
 def _df_to_records(df, limit=None, date_col=None):
@@ -1668,6 +2140,7 @@ def get_snapshot(symbol, days=120, sections=None):
         snap["kline"] = None
         snap["indicators"] = None
         snap["advice_signals"] = None
+        snap["chan"] = None
     elif df is not None and not df.empty:
         try:
             ind_df = _calc_indicators(df)
@@ -1687,18 +2160,26 @@ def get_snapshot(symbol, days=120, sections=None):
             advice = compute_advice_signals(code, ind_df, latest, cyq_df)
             snap["advice_signals"] = _clean(advice)
             quality["advice_signals"] = advice.get("signal_quality", "insufficient")
+            # 缠论结构（分型/笔/线段/中枢/背驰，纯内存计算）
+            chan = compute_chan(code, ind_df, latest)
+            snap["chan"] = _clean(chan)
+            quality["chan"] = chan.get("quality", "insufficient")
         except Exception:
             snap["kline"] = _df_to_records(df, limit=days)
             snap["indicators"] = None
             snap["advice_signals"] = None
+            snap["chan"] = None
             quality["indicators"] = "error"
             quality["advice_signals"] = "error"
+            quality["chan"] = "error"
     else:
         snap["kline"] = []
         snap["indicators"] = None
         snap["advice_signals"] = None
+        snap["chan"] = None
         quality.setdefault("indicators", "empty")
         quality["advice_signals"] = "insufficient"
+        quality["chan"] = "insufficient"
 
     # 1b) 筹码分布（CYQ）独立数据块
     if "cyq" not in secs:
@@ -1756,6 +2237,16 @@ def get_snapshot(symbol, days=120, sections=None):
     else:
         snap["three_locks"] = None
         quality["three_locks"] = "insufficient"
+
+    # 3c) 买入/卖出评级（聚合 advice_signals + three_locks + chan，纯内存计算）
+    try:
+        rating = compute_rating(code, snap.get("advice_signals"),
+                                snap.get("three_locks"), snap.get("chan"))
+        snap["rating"] = _clean(rating)
+        quality["rating"] = rating.get("rating_quality", "insufficient")
+    except Exception:
+        snap["rating"] = None
+        quality["rating"] = "error"
 
     # 4) 大盘指数（上证近60日，供 Agent 判断大盘环境）
     if "index" in secs:
